@@ -220,6 +220,7 @@ class LowestBlockAgent(MbagAgent):
             and self.env_config["abilities"]["teleportation"]
         ):
             raise ValueError("LowestBlockAgent cannot move or collect resources")
+        self.lenient = bool((agent_config or {}).get("lenient", False))
 
     def get_action_distribution(self, obs: MbagObs) -> np.ndarray:
         world_obs, inventory_obs, timestep = obs
@@ -242,6 +243,10 @@ class LowestBlockAgent(MbagAgent):
         need_to_be_broken = (current_blocks != goal_blocks) & (
             current_blocks != MinecraftBlocks.BEDROCK
         )
+        if self.lenient:
+            # Only the cells the goal needs matter (the lenient goal rule): leave
+            # blocks in cells the goal wants empty alone.
+            need_to_be_broken &= goal_blocks != MinecraftBlocks.AIR
         can_be_broken = (
             need_to_be_broken & action_mask[MbagActionDistribution.BREAK_BLOCK]
         )
@@ -405,6 +410,16 @@ class RandomAgent(MbagAgent):
         return action_dist
 
 
+class LowestBlockLenientAgent(LowestBlockAgent):
+    """
+    LowestBlockAgent for the lenient goal rule: it only fixes the cells its goal
+    needs (non-air goal cells) and ignores blocks in cells the goal leaves empty.
+    """
+
+    def __init__(self, agent_config, env_config):
+        super().__init__({**(agent_config or {}), "lenient": True}, env_config)
+
+
 ALL_HEURISTIC_AGENTS: Dict[str, Type[MbagAgent]] = {
     "noop": NoopAgent,
     "movement": MovementAgent,
@@ -412,5 +427,6 @@ ALL_HEURISTIC_AGENTS: Dict[str, Type[MbagAgent]] = {
     "layer_builder": LayerBuilderAgent,
     "priority_queue": PriorityQueueAgent,
     "lowest_block": LowestBlockAgent,
+    "lowest_block_lenient": LowestBlockLenientAgent,
     "mirror_builder": MirrorBuildingAgent,
 }

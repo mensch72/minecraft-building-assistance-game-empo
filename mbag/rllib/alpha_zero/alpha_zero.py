@@ -124,6 +124,144 @@ class MbagAlphaZeroConfig(AlphaZeroConfig):
         self.power_separate_network = False
         self.power_lr_scale = 1.0
         self.power_v_loss = "mse"
+        self.power_simulation_time_aware = False
+        self.power_simulation_with_robot = False
+        """Simulate V_h^e labels with the robot acting under its own pi_r next to the
+        human prior (paper eq. 6), instead of the human alone."""
+        self.power_value_transform = False
+        """Predict V_r through a bounded output z in (0, 1) with
+        V_r = -(z^-(eta*xi) - 1), and train the value head on z (adapted from
+        empo's z-space value transform)."""
+        self.power_buffer_size = 0
+        """If > 0, keep this many simulated (observation, V_h^e per pool goal)
+        examples and train the separate power network on them with its own
+        optimizer (requires power_separate_network and power_x_from_v)."""
+        self.power_buffer_updates = 5
+        """Power-network update steps per learner minibatch."""
+        self.power_buffer_batch_size = 64
+        self.power_buffer_balance = False
+        self.power_rollout_state_targets = False
+        self.power_simulated_label_samples = 1
+        """Simulated human rollouts averaged per V_h^e(s, g) training label (1 = a
+        single 0-or-gamma^k sample). More samples give less noisy labels."""
+        self.power_robot_policy = "mcts"
+        """How the robot picks actions: "mcts" (tree search) or "q_learning" (the
+        paper's learned Q_r with the soft power-law policy
+        pi_r(a) propto (-Q_r(s, a))^-beta_r, no search)."""
+        self.power_beta_r = 10.0
+        """Exponent of the soft power-law policy (power_robot_policy="q_learning")."""
+        self.power_beta_r_warmup_steps = 0
+        """Timesteps with beta_r = 0 (a uniformly random robot) before the ramp-up, as
+        in empo's warm-up."""
+        self.power_beta_r_rampup_steps = 0
+        """If > 0, ramp beta_r from 0 up with empo's sigmoid over this many timesteps
+        after power_beta_r_warmup_steps."""
+        self.power_q_n_step = 1
+        """With power_q_human_model="prior", the Q_r target for the action taken
+        sums simulated power rewards over this many steps before bootstrapping
+        (empo's q_r_target_mode="n_step"), sampling the human from the prior and the
+        robot from pi_r after the first step."""
+        self.power_q_n_step_extras = False
+        """Also use the power_q_n_step targets for the power_q_extra_actions, rather
+        than one-step targets."""
+        self.power_q_init = None
+        """Initial Q_r for every action (e.g. -300; needs power_q_z_space off). A
+        pessimistic start keeps actions the robot has never tried from looking
+        accidentally good. None leaves the network's own initial values."""
+        self.power_q_relative_margin = None
+        """If set, Q_r of every move is written as Q_r of NOOP in the same state plus
+        a learned difference that starts at this margin (in head-output units; about
+        margin * |Q_r| while |Q_r| < power_q_scale, e.g. 0.1 starts moves about 10%
+        below NOOP), instead of
+        every move starting at the same fixed value. Untried moves then start a
+        little worse than doing nothing at whatever scale the values have."""
+        self.power_q_scale = 1.0
+        """Q_r = -power_q_scale * softplus(head + offset), so a head output change of
+        about 1 moves Q_r by about this much (used with power_q_init)."""
+        self.power_q_extra_actions = 0
+        """With power_q_human_model="prior", also train Q_r on this many other robot
+        actions per state (NOOP, the actions pi_r rates highest, and random valid
+        ones), not only the action taken, each with the same prior-averaged target."""
+        self.power_q_extra_fraction = 1.0
+        """Fraction of states that get the power_q_extra_actions."""
+        self.power_q_extra_by_type = False
+        """Spread the extra actions evenly over action types (NOOP, place, break,
+        ...): each type's pi_r favourite first, then random ones of that type."""
+        self.power_q_buffer_size = 0
+        """If > 0, keep this many recent (state, action, Q_r target) examples and
+        take power_q_buffer_updates extra Q_r steps on them per learner minibatch.
+        Targets are stored as computed, not recomputed with the newest network."""
+        self.power_q_buffer_updates = 0
+        self.power_q_buffer_batch_size = 256
+        self.power_q_recompute_targets = False
+        """With power_q_buffer_size > 0, store each example's simulated rewards and
+        the state it bootstraps from, and recompute the bootstrap E_pi_r Q_r(s_n, .)
+        with the current networks every time the example is replayed (standard
+        n-step Q-learning), instead of keeping the target computed at collection."""
+        self.power_q_recompute_rewards = False
+        """With power_q_recompute_targets, also store every state along each
+        example's simulated path and recompute its U_r with the current power
+        network on replay, so no part of a replayed target is out of date."""
+        self.power_q_target_tau = 0.0
+        """If > 0, the frozen Q_r copy used for bootstrapping trails the live network
+        smoothly instead of being replaced in jumps: after every Q_r update it moves
+        this fraction of the way toward the live weights (Polyak averaging). Needs
+        power_q_recompute_targets, so that all targets come from the learner's copy."""
+        self.power_slow_power_tau = 0.0
+        """If > 0, Q_r reads U_r and its V_h^e input features from a slowly trailing
+        copy of the power network, which moves this fraction of the way toward the
+        live power network once per training iteration. The live power network
+        keeps learning at its usual rate; Q_r just sees a smoothed version of it."""
+        self.power_q_prior_target_sync_steps = 0
+        """If > 0, simulated-prior Q_r targets use a frozen copy of the network that is
+        refreshed every this many timesteps, instead of the latest weights."""
+        self.power_q_double = False
+        """Double Q-learning for the simulated-prior targets: pi_r(s') comes from the
+        latest network and Q_r(s', .) from a frozen copy one refresh period behind
+        (needs power_q_prior_target_sync_steps > 0), reducing overestimation."""
+        self.power_q_clipped = False
+        """Clipped double Q-learning: a second, independently initialized Q_r network
+        is trained on the same targets, and targets bootstrap from the smaller of
+        the two (frozen) networks' Q_r(s', a'). The robot still acts with the first."""
+        self.power_q_clipped_policy = False
+        """With power_q_clipped: the robot acts (and pi_r in the targets is computed)
+        with the smaller of the two networks' Q_r, rather than the first network's."""
+        self.power_q_power_features = False
+        """Feed the separate power network's V_h^e for every pool goal into the Q_r
+        action head (needs power_separate_network and power_x_from_v), so Q_r can
+        see when a goal has become impossible."""
+        self.power_q_z_space = False
+        """Predict Q_r in empo's z-space: z = sigmoid(head) in (0, 1) and
+        Q_r = -(z^-(eta * xi) - 1), as power_value_transform does for V_r."""
+        self.power_q_z_loss = False
+        """With power_q_z_space, compute the Q_r loss on z rather than on Q_r (empo's
+        use_z_based_loss; empo's default is the loss on Q_r)."""
+        self.power_q_start_steps = 0
+        """Timesteps before Q_r starts training, so the power network (and so U_r)
+        trains alone first, as in empo's staged warm-up."""
+        self.power_q_target_update_interval = 100
+        """Learner steps between Q_r target network syncs (power_q_human_model="real")."""
+        self.power_q_human_model = "prior"
+        """Where the human's next move in the Q_r target comes from: "prior" (the
+        paper: the human prior averaged over the goal pool, replayed in the env model)
+        or "real" (the move the real human made in the episode)."""
+        self.power_q_prior_mass = 0.99
+        """With power_q_human_model="prior", keep the most likely human moves that
+        cover this much of the prior's probability."""
+        self.power_epsilon_r_start = 1.0
+        self.power_epsilon_r_end = 0.01
+        self.power_epsilon_r_decay_steps = 10000
+        """Robot exploration rate for q_learning: a random valid action with
+        probability epsilon, decayed linearly from start to end over this many
+        timesteps."""
+        """Also train the power network on one state from inside the simulated human
+        rollouts per simulated state (paper Sec. 3.1), so it sees nearly finished
+        houses that real episodes rarely contain."""
+        """Draw half of each power-network minibatch from buffer examples where
+        some goal is still reachable (simulated V_h^e > 0.01 for some goal)."""
+        """Stop simulated human rollouts at the episode's end (horizon minus the
+        current timestep), so goals that can't be finished in time count as
+        unreachable."""
         """Loss for the simulated V_h^e targets (power_x_from_v): "mse" or "bce"
         (cross-entropy on the logits)."""
         """Learning rate of the separate power network, as a multiple of lr
@@ -199,6 +337,48 @@ class MbagAlphaZeroConfig(AlphaZeroConfig):
         power_separate_network=NotProvided,
         power_lr_scale=NotProvided,
         power_v_loss=NotProvided,
+        power_simulation_time_aware=NotProvided,
+        power_simulation_with_robot=NotProvided,
+        power_value_transform=NotProvided,
+        power_buffer_size=NotProvided,
+        power_buffer_updates=NotProvided,
+        power_buffer_batch_size=NotProvided,
+        power_buffer_balance=NotProvided,
+        power_rollout_state_targets=NotProvided,
+        power_simulated_label_samples=NotProvided,
+        power_robot_policy=NotProvided,
+        power_beta_r=NotProvided,
+        power_beta_r_warmup_steps=NotProvided,
+        power_beta_r_rampup_steps=NotProvided,
+        power_q_start_steps=NotProvided,
+        power_q_n_step=NotProvided,
+        power_q_n_step_extras=NotProvided,
+        power_q_init=NotProvided,
+        power_q_relative_margin=NotProvided,
+        power_q_scale=NotProvided,
+        power_q_extra_actions=NotProvided,
+        power_q_extra_fraction=NotProvided,
+        power_q_extra_by_type=NotProvided,
+        power_q_buffer_size=NotProvided,
+        power_q_buffer_updates=NotProvided,
+        power_q_buffer_batch_size=NotProvided,
+        power_q_recompute_targets=NotProvided,
+        power_q_recompute_rewards=NotProvided,
+        power_q_target_tau=NotProvided,
+        power_slow_power_tau=NotProvided,
+        power_q_prior_target_sync_steps=NotProvided,
+        power_q_double=NotProvided,
+        power_q_clipped=NotProvided,
+        power_q_clipped_policy=NotProvided,
+        power_q_power_features=NotProvided,
+        power_q_z_space=NotProvided,
+        power_q_z_loss=NotProvided,
+        power_q_target_update_interval=NotProvided,
+        power_q_human_model=NotProvided,
+        power_q_prior_mass=NotProvided,
+        power_epsilon_r_start=NotProvided,
+        power_epsilon_r_end=NotProvided,
+        power_epsilon_r_decay_steps=NotProvided,
         power_progress_baseline=NotProvided,
         power_progress_kind=NotProvided,
         human_goal_ability_loss_coeff=NotProvided,
@@ -366,6 +546,90 @@ class MbagAlphaZeroConfig(AlphaZeroConfig):
             if power_v_loss not in ("mse", "bce"):
                 raise ValueError("power_v_loss must be 'mse' or 'bce'")
             self.power_v_loss = power_v_loss
+        if power_simulation_time_aware is not NotProvided:
+            self.power_simulation_time_aware = power_simulation_time_aware
+        if power_simulation_with_robot is not NotProvided:
+            self.power_simulation_with_robot = power_simulation_with_robot
+        if power_value_transform is not NotProvided:
+            self.power_value_transform = power_value_transform
+        if power_buffer_size is not NotProvided:
+            self.power_buffer_size = power_buffer_size
+        if power_buffer_updates is not NotProvided:
+            self.power_buffer_updates = power_buffer_updates
+        if power_buffer_batch_size is not NotProvided:
+            self.power_buffer_batch_size = power_buffer_batch_size
+        if power_buffer_balance is not NotProvided:
+            self.power_buffer_balance = power_buffer_balance
+        if power_rollout_state_targets is not NotProvided:
+            self.power_rollout_state_targets = power_rollout_state_targets
+        if power_simulated_label_samples is not NotProvided:
+            self.power_simulated_label_samples = power_simulated_label_samples
+        if power_robot_policy is not NotProvided:
+            self.power_robot_policy = power_robot_policy
+        if power_beta_r is not NotProvided:
+            self.power_beta_r = power_beta_r
+        if power_beta_r_warmup_steps is not NotProvided:
+            self.power_beta_r_warmup_steps = power_beta_r_warmup_steps
+        if power_beta_r_rampup_steps is not NotProvided:
+            self.power_beta_r_rampup_steps = power_beta_r_rampup_steps
+        if power_q_start_steps is not NotProvided:
+            self.power_q_start_steps = power_q_start_steps
+        if power_q_n_step is not NotProvided:
+            self.power_q_n_step = power_q_n_step
+        if power_q_n_step_extras is not NotProvided:
+            self.power_q_n_step_extras = power_q_n_step_extras
+        if power_q_init is not NotProvided:
+            self.power_q_init = power_q_init
+        if power_q_relative_margin is not NotProvided:
+            self.power_q_relative_margin = power_q_relative_margin
+        if power_q_scale is not NotProvided:
+            self.power_q_scale = power_q_scale
+        if power_q_extra_actions is not NotProvided:
+            self.power_q_extra_actions = power_q_extra_actions
+        if power_q_extra_fraction is not NotProvided:
+            self.power_q_extra_fraction = power_q_extra_fraction
+        if power_q_extra_by_type is not NotProvided:
+            self.power_q_extra_by_type = power_q_extra_by_type
+        if power_q_buffer_size is not NotProvided:
+            self.power_q_buffer_size = power_q_buffer_size
+        if power_q_buffer_updates is not NotProvided:
+            self.power_q_buffer_updates = power_q_buffer_updates
+        if power_q_buffer_batch_size is not NotProvided:
+            self.power_q_buffer_batch_size = power_q_buffer_batch_size
+        if power_q_recompute_targets is not NotProvided:
+            self.power_q_recompute_targets = power_q_recompute_targets
+        if power_q_recompute_rewards is not NotProvided:
+            self.power_q_recompute_rewards = power_q_recompute_rewards
+        if power_q_target_tau is not NotProvided:
+            self.power_q_target_tau = power_q_target_tau
+        if power_slow_power_tau is not NotProvided:
+            self.power_slow_power_tau = power_slow_power_tau
+        if power_q_prior_target_sync_steps is not NotProvided:
+            self.power_q_prior_target_sync_steps = power_q_prior_target_sync_steps
+        if power_q_double is not NotProvided:
+            self.power_q_double = power_q_double
+        if power_q_clipped is not NotProvided:
+            self.power_q_clipped = power_q_clipped
+        if power_q_clipped_policy is not NotProvided:
+            self.power_q_clipped_policy = power_q_clipped_policy
+        if power_q_power_features is not NotProvided:
+            self.power_q_power_features = power_q_power_features
+        if power_q_z_space is not NotProvided:
+            self.power_q_z_space = power_q_z_space
+        if power_q_z_loss is not NotProvided:
+            self.power_q_z_loss = power_q_z_loss
+        if power_q_target_update_interval is not NotProvided:
+            self.power_q_target_update_interval = power_q_target_update_interval
+        if power_q_human_model is not NotProvided:
+            self.power_q_human_model = power_q_human_model
+        if power_q_prior_mass is not NotProvided:
+            self.power_q_prior_mass = power_q_prior_mass
+        if power_epsilon_r_start is not NotProvided:
+            self.power_epsilon_r_start = power_epsilon_r_start
+        if power_epsilon_r_end is not NotProvided:
+            self.power_epsilon_r_end = power_epsilon_r_end
+        if power_epsilon_r_decay_steps is not NotProvided:
+            self.power_epsilon_r_decay_steps = power_epsilon_r_decay_steps
         if power_progress_baseline is not NotProvided:
             self.power_progress_baseline = power_progress_baseline
         if power_progress_kind is not NotProvided:

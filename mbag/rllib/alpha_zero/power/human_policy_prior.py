@@ -124,25 +124,20 @@ class HeuristicMbagHumanPolicyPrior(HumanPolicyPrior):
             valid[channel][placeable_cells] = True
             advantage[channel][placeable_cells & (target_block_ids == block_id)] = 1.0
 
-        # BREAK_BLOCK is only physically possible on non-air cells; it has
-        # advantage 1 if the target wants air there (fully resolves the
-        # mismatch), 0 if the target wants a different non-air block (a
-        # necessary but not immediately rewarded intermediate step).
+        # BREAK_BLOCK is only physically possible on non-air cells. Breaking a
+        # wrong block is progress (advantage 1) both when the target wants air
+        # there and when it wants a different block: the latter is a necessary
+        # step, and if it isn't taken early the cell can get buried and the goal
+        # becomes unreachable. Under the lenient rule, cells the goal leaves empty
+        # don't matter, so only wrong blocks in needed cells count.
         breakable_cells = ~is_air & ~currently_matches
         if self.human_cannot_break_bedrock:
             breakable_cells &= current_block_ids != MinecraftBlocks.BEDROCK
         valid[MbagActionDistribution.BREAK_BLOCK][breakable_cells] = True
-        if not self.lenient:
-            advantage[MbagActionDistribution.BREAK_BLOCK][
-                breakable_cells & (target_block_ids == MinecraftBlocks.AIR)
-            ] = 1.0
-
+        helpful_breaks = breakable_cells
         if self.lenient:
-            # Breaking a wrong block in a cell the goal needs is a necessary step
-            # toward the goal, so count it as progress too.
-            advantage[MbagActionDistribution.BREAK_BLOCK][
-                breakable_cells & (target_block_ids != MinecraftBlocks.AIR)
-            ] = 1.0
+            helpful_breaks = helpful_breaks & (target_block_ids != MinecraftBlocks.AIR)
+        advantage[MbagActionDistribution.BREAK_BLOCK][helpful_breaks] = 1.0
 
         if self.human_cannot_break_bedrock or self.lenient:
             # Build bottom-up, as a sensible human would: prefer lower layers, so a

@@ -42,7 +42,8 @@ def _inventory_obs_to_inventory(
 
     inventory = np.zeros((INVENTORY_NUM_SLOTS, 2), dtype=np.int32)
     slot = 0
-    for block_id, count in enumerate(single_player_inventory_obs):
+    for block_id in np.flatnonzero(single_player_inventory_obs > 0):
+        count = int(single_player_inventory_obs[block_id])
         while count > 0:
             inventory[slot, 0] = block_id
             inventory[slot, 1] = min(count, 64)

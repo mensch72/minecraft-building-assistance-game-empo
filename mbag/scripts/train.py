@@ -128,6 +128,9 @@ def sacred_config(_log):  # noqa
     goal_subset = "train"
     goal_pool_size = 0  # If positive, the true goal is drawn from a fixed pool of this size.
     goal_pool_seed = 0
+    # If set to [nx, nz], pool goal k is built only inside cell k of an nx by nz
+    # grid over the footprint, so no two pool goals need the same cell.
+    goal_pool_regions: Optional[List[int]] = None
     horizon = 1000
     randomize_first_episode_length = True
     truncate_on_no_progress_timesteps: Optional[int] = None
@@ -146,6 +149,11 @@ def sacred_config(_log):  # noqa
     timestep_skip = [1] * num_players
     is_human = [False] * num_players
     goal_generator_config = {"subset": goal_subset}
+    # For goal_generator="random": the share of cells filled before the structure is
+    # cut down to its connected part (the generator's default when None).
+    goal_filled_prop: Optional[float] = None
+    if goal_filled_prop is not None:
+        goal_generator_config["filled_prop"] = goal_filled_prop
 
     noop_reward: RewardSchedule = 0
     per_player_noop_reward: Optional[List[RewardSchedule]] = None
@@ -258,6 +266,8 @@ def sacred_config(_log):  # noqa
             "num_goals": goal_pool_size,
             "pool_seed": goal_pool_seed,
         }
+        if goal_pool_regions is not None:
+            environment_goal_generator_config["regions"] = tuple(goal_pool_regions)
 
     player_configs: List[MbagPlayerConfigDict] = []
     for player_index in range(num_players):
@@ -395,6 +405,48 @@ def sacred_config(_log):  # noqa
     power_separate_network = False
     power_lr_scale = 1.0
     power_v_loss = "mse"
+    power_simulation_time_aware = False
+    power_simulation_with_robot = False
+    power_value_transform = False
+    power_buffer_size = 0
+    power_buffer_updates = 5
+    power_buffer_batch_size = 64
+    power_buffer_balance = False
+    power_rollout_state_targets = False
+    power_simulated_label_samples = 1
+    power_robot_policy = "mcts"
+    power_beta_r = 10.0
+    power_beta_r_warmup_steps = 0
+    power_beta_r_rampup_steps = 0
+    power_q_start_steps = 0
+    power_q_n_step = 1
+    power_q_n_step_extras = False
+    power_q_init = None
+    power_q_relative_margin = None
+    power_q_scale = 1.0
+    power_q_extra_actions = 0
+    power_q_extra_fraction = 1.0
+    power_q_extra_by_type = False
+    power_q_buffer_size = 0
+    power_q_buffer_updates = 0
+    power_q_buffer_batch_size = 256
+    power_q_recompute_targets = False
+    power_q_recompute_rewards = False
+    power_q_target_tau = 0.0
+    power_slow_power_tau = 0.0
+    power_q_prior_target_sync_steps = 0
+    power_q_double = False
+    power_q_clipped = False
+    power_q_clipped_policy = False
+    power_q_power_features = False
+    power_q_z_space = False
+    power_q_z_loss = False
+    power_q_target_update_interval = 100
+    power_q_human_model = "prior"
+    power_q_prior_mass = 0.99
+    power_epsilon_r_start = 1.0
+    power_epsilon_r_end = 0.01
+    power_epsilon_r_decay_steps = 10000
     power_progress_kind = "progress"
     power_goal_predicate = "exact"
     power_x_epsilon = 0.0
@@ -921,6 +973,48 @@ def sacred_config(_log):  # noqa
             power_separate_network=power_separate_network,
             power_lr_scale=power_lr_scale,
             power_v_loss=power_v_loss,
+            power_simulation_time_aware=power_simulation_time_aware,
+            power_simulation_with_robot=power_simulation_with_robot,
+            power_value_transform=power_value_transform,
+            power_buffer_size=power_buffer_size,
+            power_buffer_updates=power_buffer_updates,
+            power_buffer_batch_size=power_buffer_batch_size,
+            power_buffer_balance=power_buffer_balance,
+            power_rollout_state_targets=power_rollout_state_targets,
+            power_simulated_label_samples=power_simulated_label_samples,
+            power_robot_policy=power_robot_policy,
+            power_beta_r=power_beta_r,
+            power_beta_r_warmup_steps=power_beta_r_warmup_steps,
+            power_beta_r_rampup_steps=power_beta_r_rampup_steps,
+            power_q_start_steps=power_q_start_steps,
+            power_q_n_step=power_q_n_step,
+            power_q_n_step_extras=power_q_n_step_extras,
+            power_q_init=power_q_init,
+            power_q_relative_margin=power_q_relative_margin,
+            power_q_scale=power_q_scale,
+            power_q_extra_actions=power_q_extra_actions,
+            power_q_extra_fraction=power_q_extra_fraction,
+            power_q_extra_by_type=power_q_extra_by_type,
+            power_q_buffer_size=power_q_buffer_size,
+            power_q_buffer_updates=power_q_buffer_updates,
+            power_q_buffer_batch_size=power_q_buffer_batch_size,
+            power_q_recompute_targets=power_q_recompute_targets,
+            power_q_recompute_rewards=power_q_recompute_rewards,
+            power_q_target_tau=power_q_target_tau,
+            power_slow_power_tau=power_slow_power_tau,
+            power_q_prior_target_sync_steps=power_q_prior_target_sync_steps,
+            power_q_double=power_q_double,
+            power_q_clipped=power_q_clipped,
+            power_q_clipped_policy=power_q_clipped_policy,
+            power_q_power_features=power_q_power_features,
+            power_q_z_space=power_q_z_space,
+            power_q_z_loss=power_q_z_loss,
+            power_q_target_update_interval=power_q_target_update_interval,
+            power_q_human_model=power_q_human_model,
+            power_q_prior_mass=power_q_prior_mass,
+            power_epsilon_r_start=power_epsilon_r_start,
+            power_epsilon_r_end=power_epsilon_r_end,
+            power_epsilon_r_decay_steps=power_epsilon_r_decay_steps,
             power_progress_kind=power_progress_kind,
             power_goal_predicate=power_goal_predicate,
             power_x_epsilon=power_x_epsilon,

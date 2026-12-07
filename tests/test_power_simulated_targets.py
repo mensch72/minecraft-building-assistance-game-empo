@@ -94,3 +94,31 @@ def test_simulated_human_finishes_open_goals():
     simulator, goals = make_simulator(num_goals=10)
     values = [simulator.goal_ability(initial_world(), goal) for goal in goals]
     assert sum(v > 0 for v in values) >= 8
+
+
+def test_goal_ability_respects_steps_left():
+    simulator, goals = make_simulator(num_goals=10)
+    start = initial_world()
+    # Plenty of time: most goals reachable. No time: nothing is reachable.
+    assert simulator.aggregate_goal_ability(start, steps_left=150) > 0
+    assert simulator.aggregate_goal_ability(start, steps_left=0) == 0.0
+
+
+def test_rollout_state_is_a_partly_built_goal():
+    simulator, goals = make_simulator(num_goals=3)
+    start = initial_world()
+    goal = goals[0]
+    needed = (goal.target.blocks != MinecraftBlocks.AIR) & (
+        goal.target.blocks != start.blocks
+    )
+    visited = simulator.rollout_state(start, goal, steps_left=150)
+    assert visited is not None
+    blocks, steps_taken = visited
+    assert 1 <= steps_taken <= 150
+    # Progress toward the goal, but not yet achieved.
+    built = (blocks.blocks == goal.target.blocks) & needed
+    assert built.sum() > 0
+    assert not goal.matches_blocks(blocks.blocks, blocks.block_states)
+    # No rollout from a state where the goal is already achieved or no time is left.
+    assert simulator.rollout_state(goal.target, goal, steps_left=150) is None
+    assert simulator.rollout_state(start, goal, steps_left=0) is None

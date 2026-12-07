@@ -18,7 +18,7 @@ than the robot's future behavior.
 """
 
 import copy
-from typing import List
+from typing import List, Optional, Tuple
 
 import numpy as np
 
@@ -73,9 +73,16 @@ class SimulatedGoalAbility:
         )
 
     def goal_ability(
-        self, current: MinecraftBlocks, goal: MinecraftStructureGoal
+        self,
+        current: MinecraftBlocks,
+        goal: MinecraftStructureGoal,
+        steps_left: Optional[int] = None,
     ) -> float:
-        """A one-rollout sample of V_h^e(s, g) for the world ``current``."""
+        """
+        A one-rollout sample of V_h^e(s, g) for the world ``current``. If
+        ``steps_left`` is given (steps until the episode ends), the rollout stops
+        there, so goals that can't be finished in time count as unreachable.
+        """
         if goal.matches_blocks(current.blocks, current.block_states):
             return 1.0
         if self.human_cannot_break_bedrock and self._blocked(current, goal):
@@ -85,7 +92,8 @@ class SimulatedGoalAbility:
         state["goal_blocks"] = goal.target.copy()
         state["timestep"] = 0
         obs = self.env.set_state(state)
-        for k in range(1, self.horizon + 1):
+        horizon = self.horizon if steps_left is None else min(self.horizon, steps_left)
+        for k in range(1, horizon + 1):
             probs = self.prior.action_distribution(obs[0], goal)
             flat = MbagActionDistribution.to_flat(self.config, probs[None])[0]
             flat = flat / flat.sum()
@@ -98,12 +106,57 @@ class SimulatedGoalAbility:
                 break
         return 0.0
 
-    def goal_abilities(self, current: MinecraftBlocks) -> np.ndarray:
+    def rollout_state(
+        self,
+        current: MinecraftBlocks,
+        goal: MinecraftStructureGoal,
+        steps_left: Optional[int] = None,
+    ) -> Optional[Tuple[MinecraftBlocks, int]]:
+        """
+        A state visited by the human prior pursuing ``goal`` from ``current``: the
+        world after a uniformly random number of steps k of one rollout (stopping
+        before the goal is achieved), and k. None if the goal is already achieved,
+        blocked, or there is no time left.
+        """
+        if goal.matches_blocks(current.blocks, current.block_states):
+            return None
+        if self.human_cannot_break_bedrock and self._blocked(current, goal):
+            return None
+        state = self.env.get_state()
+        state["current_blocks"] = current.copy()
+        state["goal_blocks"] = goal.target.copy()
+        state["timestep"] = 0
+        obs = self.env.set_state(state)
+        horizon = self.horizon if steps_left is None else min(self.horizon, steps_left)
+        visited: List[MinecraftBlocks] = []
+        for _ in range(horizon):
+            probs = self.prior.action_distribution(obs[0], goal)
+            flat = MbagActionDistribution.to_flat(self.config, probs[None])[0]
+            flat = flat / flat.sum()
+            action = tuple(self.action_mapping[self.rng.choice(len(flat), p=flat)])
+            obs, _, done, _ = self.env.step([action])
+            current_blocks = self.env.current_blocks
+            if goal.matches_blocks(current_blocks.blocks, current_blocks.block_states):
+                break
+            visited.append(current_blocks.copy())
+            if all(done):
+                break
+        if not visited:
+            return None
+        k = int(self.rng.integers(len(visited)))
+        return visited[k], k + 1
+
+    def goal_abilities(
+        self, current: MinecraftBlocks, steps_left: Optional[int] = None
+    ) -> np.ndarray:
         """V_h^e(s, g) for every goal, in the order of ``self.goals``."""
         return np.array(
-            [self.goal_ability(current, goal) for goal in self.goals], dtype=np.float32
+            [self.goal_ability(current, goal, steps_left) for goal in self.goals],
+            dtype=np.float32,
         )
 
-    def aggregate_goal_ability(self, current: MinecraftBlocks) -> float:
+    def aggregate_goal_ability(
+        self, current: MinecraftBlocks, steps_left: Optional[int] = None
+    ) -> float:
         """X_h(s) = sum over goals of V_h^e(s, g) ** zeta (paper eq. 7)."""
-        return float((self.goal_abilities(current) ** self.zeta).sum())
+        return float((self.goal_abilities(current, steps_left) ** self.zeta).sum())

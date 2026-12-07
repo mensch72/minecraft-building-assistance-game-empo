@@ -63,6 +63,10 @@ PREV_OBS = "prev_obs"
 PREV_OTHER_AGENT_ACTIONS = "prev_other_agent_actions"
 
 
+Q_POWER_FEATURES = "q_power_features"
+"""Input-dict key for precomputed power-network V_h^e fed to the Q_r head."""
+
+
 class Conv3d1x1x1(nn.Module):
     """
     A 1x1x1 convolution layer.
@@ -258,6 +262,11 @@ class MbagTorchModel(TorchModelV2, nn.Module, ABC):
         self.use_prev_other_agent_action = extra_config["use_prev_other_agent_action"]
         self.goal_agnostic = extra_config["goal_agnostic"]
         self.use_power_heads = extra_config["use_power_heads"]
+        self.value_z_exponent: Optional[float] = None
+        self.q_z_exponent: Optional[float] = None
+        self.q_scale = 1.0
+        self.q_offset = 0.0
+        self.q_relative_margin: Optional[float] = None
         self.goal_set_blocks: Optional[torch.Tensor] = None
         self.goal_set_zeta = 2.0
         self.progress_reference: Optional[
@@ -265,6 +274,10 @@ class MbagTorchModel(TorchModelV2, nn.Module, ABC):
         ] = None
         self.progress_zeta = 2.0
         self.progress_scale = 1.0
+        # power_q_power_features: the separate power network's V_h^e for every pool
+        # goal, fed into the Q_r action head (see set_q_power_features).
+        self.q_power_feature_layer: Optional[nn.Module] = None
+        self._q_power_source: List["MbagTorchModel"] = []
 
         self.action_mapping = torch.from_numpy(
             MbagActionDistribution.get_action_mapping(self.env_config)
@@ -488,7 +501,9 @@ class MbagTorchModel(TorchModelV2, nn.Module, ABC):
         """
 
         return nn.Sequential(
-            Conv3d1x1x1(self._get_head_in_channels() + self.embedding_size, self.hidden_size),
+            Conv3d1x1x1(
+                self._get_head_in_channels() + self.embedding_size, self.hidden_size
+            ),
             nn.LeakyReLU(),
             nn.AdaptiveAvgPool3d(1),
             nn.Flatten(),
@@ -779,7 +794,13 @@ class MbagTorchModel(TorchModelV2, nn.Module, ABC):
             self._backbone_out_shape = self._backbone_out.size()[1:]
             assert self._backbone_out_shape[0] == self._get_head_in_channels()
 
-            self._logits = self.action_head(self._backbone_out)
+            head_input = self._backbone_out
+            if self.q_power_feature_layer is not None and self._q_power_source:
+                features = self.q_power_feature_layer(
+                    self._q_power_features(input_dict).to(head_input.dtype)
+                )
+                head_input = head_input + features[:, :, None, None, None]
+            self._logits = self.action_head(head_input)
             self._flat_logits = MbagActionDistribution.to_flat_torch_logits(
                 self.env_config, self._logits
             )
@@ -817,13 +838,150 @@ class MbagTorchModel(TorchModelV2, nn.Module, ABC):
     def block_id_model(self, head_input: torch.Tensor) -> torch.Tensor:
         raise NotImplementedError()
 
-    def value_function(self):
+    def _raw_value(self) -> torch.Tensor:
         with self._amp_or_nothing:
             if self.vf_share_layers:
                 vf = self.value_head(self._backbone_out).squeeze(1)
             else:
                 vf = self.value_head(self.value_backbone(self._backbone_in)).squeeze(1)
-        return vf.float() * self.vf_scale
+        return vf.float()
+
+    def value_function(self):
+        if self.value_z_exponent is not None:
+            # Value transform (see set_value_transform): V = -(z^-a - 1), z in (0, 1].
+            z = self.value_function_z().clamp(min=1e-6)
+            return -(z ** (-self.value_z_exponent) - 1)
+        return self._raw_value() * self.vf_scale
+
+    def value_function_z(self) -> torch.Tensor:
+        """The bounded value-head output z in (0, 1) (only with a value transform)."""
+        return torch.sigmoid(self._raw_value())
+
+    def q_values(self) -> torch.Tensor:
+        """
+        Q_r(s, a) for every flat action (power_robot_policy="q_learning"; see
+        mbag.rllib.alpha_zero.power), read from the action head's output as
+        -softplus(head), so Q_r < 0 as the paper requires (scaled and shifted by
+        set_q_init). With set_q_transform, Q_r = -(z^-a - 1) for z = sigmoid(head)
+        instead. Must be called after forward(); entries for invalid actions are
+        meaningless and must be masked.
+        """
+        if self.q_z_exponent is not None:
+            z = self.q_values_z().clamp(min=1e-6)
+            return -(z ** (-self.q_z_exponent) - 1) - 1e-6
+        return -(self.q_scale * F.softplus(self._q_head() + self.q_offset) + 1e-6)
+
+    def _q_head(self) -> torch.Tensor:
+        """
+        The head output Q_r is read from. With set_q_relative, every action other
+        than NOOP (flat action 0) is the NOOP output plus its own output plus a
+        margin, so a move the robot hasn't learned about yet starts a little worse
+        than doing nothing in the same state, whatever the scale of the values.
+        """
+        logits = self._flat_logits
+        if self.q_relative_margin is None:
+            return logits
+        base = logits[:, :1]
+        return torch.cat([base, base + logits[:, 1:] + self.q_relative_margin], dim=1)
+
+    def set_q_relative(self, margin: float):
+        """
+        Write Q_r relative to NOOP (a dueling-style parametrization, see _q_head).
+        margin >= 0 is in head-output units; Q_r is decreasing in the head output,
+        so a positive margin makes untried moves start below NOOP.
+        """
+        assert margin >= 0
+        self.q_relative_margin = margin
+
+    def set_q_init(self, scale: float, initial_q: float):
+        """
+        Q_r = -scale * softplus(head + offset), with the offset chosen so a head
+        output of 0 gives initial_q. A pessimistic initial_q makes actions the
+        robot has never tried look bad rather than accidentally good.
+        """
+        assert initial_q < 0 and scale > 0
+        self.q_scale = scale
+        self.q_offset = float(np.log(np.expm1(-initial_q / scale)))
+
+    def add_q_power_feature_layer(self, num_goals: int):
+        """
+        Give the Q_r action head an extra input: a small MLP of the power network's
+        V_h^e(s, g) for each of the num_goals pool goals, added to the backbone
+        output at every cell. Its last layer starts at zero, so Q_r starts exactly
+        as without it. Call set_q_power_features afterwards to say which power
+        network supplies the values.
+        """
+        last = nn.Linear(self.hidden_size, self.hidden_size)
+        nn.init.zeros_(last.weight)
+        nn.init.zeros_(last.bias)
+        self.q_power_feature_layer = nn.Sequential(
+            nn.Linear(num_goals, self.hidden_size), nn.LeakyReLU(), last
+        ).to(self.device)
+
+    def set_q_power_features(self, power_model: "MbagTorchModel"):
+        """
+        Use power_model's V_h^e (no gradient, in eval mode) as the input to
+        q_power_feature_layer. Kept in a plain list rather than as a submodule, so
+        it isn't part of this model's parameters or state dict (target networks
+        share the live power network, as for U_r).
+        """
+        assert self.q_power_feature_layer is not None
+        assert power_model.goal_set_blocks is not None
+        self._q_power_source = [power_model]
+
+    def _q_power_features(self, input_dict) -> torch.Tensor:
+        if Q_POWER_FEATURES in input_dict:
+            # Already computed for these observations (see compute_priors_and_value),
+            # so several Q_r networks and U_r can share one power network pass.
+            return input_dict[Q_POWER_FEATURES].to(self.device)
+        power_model = self._q_power_source[0]
+        power_input = {SampleBatch.OBS: input_dict[SampleBatch.OBS]}
+        if SampleBatch.PREV_ACTIONS in input_dict:
+            power_input[SampleBatch.PREV_ACTIONS] = input_dict[SampleBatch.PREV_ACTIONS]
+        was_training = power_model.training
+        power_model.eval()
+        try:
+            with torch.no_grad():
+                power_model.forward(power_input, [], None, mask_logits=False)
+                features = power_model.goal_set_abilities()
+        finally:
+            power_model.train(was_training)
+        return features.to(self.device)
+
+    def q_values_z(self) -> torch.Tensor:
+        """The bounded Q_r head output z in (0, 1) (only with a Q_r transform)."""
+        # A larger head output means a worse Q_r here too, so the margin is
+        # subtracted (z = sigmoid(head) grows with Q_r).
+        logits = self._flat_logits
+        if self.q_relative_margin is not None:
+            base = logits[:, :1]
+            logits = torch.cat(
+                [base, base + logits[:, 1:] - self.q_relative_margin], dim=1
+            )
+        return torch.sigmoid(logits)
+
+    def set_q_transform(self, exponent: float):
+        """
+        Predict Q_r through a bounded output z = sigmoid(head) in (0, 1), the same
+        transform as set_value_transform (empo's z-space for Q_r, adapted to values
+        in (-inf, 0]), so the network can represent Q_r across orders of magnitude.
+        """
+        self.q_z_exponent = exponent
+
+    def set_value_transform(self, exponent: float):
+        """
+        Predict the (always non-positive) power-objective value V_r through a
+        bounded output z = sigmoid(head) in (0, 1), with V_r = -(z^-a - 1) and
+        a = eta * xi, adapting empo's z-space value transform
+        (docs/VALUE_TRANSFORMATIONS.md) to values in (-inf, 0]. Training on z keeps
+        very negative targets from dominating the value loss.
+        """
+        self.value_z_exponent = exponent
+
+    @staticmethod
+    def value_to_z(value: torch.Tensor, exponent: float) -> torch.Tensor:
+        """Inverse of the value transform: z = (1 - V)^(-1/a) for V <= 0."""
+        return (1 - value.clamp(max=0)) ** (-1 / exponent)
 
     def goal_predictor(self) -> torch.Tensor:
         with self._amp_or_nothing:
@@ -961,7 +1119,12 @@ class MbagTorchModel(TorchModelV2, nn.Module, ABC):
         return torch.zeros(self.world_size, dtype=torch.uint8)
 
     def compute_priors_and_value(
-        self, obs, state_in=[], action_mask=None, prev_actions=None
+        self,
+        obs,
+        state_in=[],
+        action_mask=None,
+        prev_actions=None,
+        q_power_features: Optional[torch.Tensor] = None,
     ):
         batch_size = len(obs)
         obs = convert_to_torch_tensor(
@@ -986,6 +1149,10 @@ class MbagTorchModel(TorchModelV2, nn.Module, ABC):
         if prev_actions is not None:
             prev_actions = convert_to_torch_tensor(prev_actions)
             input_dict[SampleBatch.PREV_ACTIONS] = prev_actions
+
+        if q_power_features is not None:
+            assert len(q_power_features) == batch_size
+            input_dict[Q_POWER_FEATURES] = q_power_features
 
         with torch.no_grad():
             logits, state_out = self.forward(

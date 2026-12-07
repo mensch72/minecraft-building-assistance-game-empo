@@ -76,7 +76,7 @@ def test_uniform_over_valid_actions_when_beta_h_is_zero():
     assert np.allclose(nonzero_probs, nonzero_probs[0])
 
 
-def test_break_wrong_block_is_valid_but_not_preferred_over_correct_fix_elsewhere():
+def test_break_wrong_block_in_needed_cell_counts_as_progress():
     target = MinecraftBlocks(WORLD_SIZE)
     target.blocks[0, 0, 0] = MinecraftBlocks.NAME2ID["cobblestone"]
     target.blocks[1, 0, 0] = MinecraftBlocks.NAME2ID["wool"]
@@ -93,4 +93,9 @@ def test_break_wrong_block_is_valid_but_not_preferred_over_correct_fix_elsewhere
     correct_channel = MbagActionDistribution.PLACE_BLOCK.start + MinecraftBlocks.NAME2ID[
         "wool"
     ]
-    assert probs[correct_channel, 1, 0, 0] > probs[MbagActionDistribution.BREAK_BLOCK, 0, 0, 0]
+    # Breaking a wrong block the goal needs replaced is a necessary step, so it is
+    # as good as a correct placement and better than doing nothing.
+    assert np.isclose(
+        probs[correct_channel, 1, 0, 0], probs[MbagActionDistribution.BREAK_BLOCK, 0, 0, 0]
+    )
+    assert probs[MbagActionDistribution.BREAK_BLOCK, 0, 0, 0] > probs[0, 0, 0, 0]

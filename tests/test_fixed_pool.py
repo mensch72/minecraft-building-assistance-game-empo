@@ -193,3 +193,45 @@ def test_lenient_goal_ignores_unneeded_cells_but_not_needed_ones():
     batch_states = np.stack([target.block_states, blocked.block_states])
     assert lenient.matches_blocks(batch, batch_states).tolist() == [True, False]
     assert exact != lenient
+
+
+def test_region_pool_goals_need_disjoint_cells():
+    import pytest
+
+    from mbag.environment.blocks import MinecraftBlocks
+
+    generator = FixedPoolGoalGenerator(
+        {
+            "goal_generator": "random",
+            "goal_generator_config": {"filled_prop": 0.9},
+            "num_goals": 4,
+            "pool_seed": 0,
+            "regions": (2, 2),
+        }
+    )
+    pool = generator.get_pool(SIZE)
+    dirt = MinecraftBlocks.NAME2ID["dirt"]
+    needed = [
+        (goal.blocks != MinecraftBlocks.AIR) & (goal.blocks != dirt) for goal in pool
+    ]
+    assert all(mask.any() for mask in needed)
+    for i in range(len(pool)):
+        for j in range(i + 1, len(pool)):
+            assert not (needed[i] & needed[j]).any()
+    # Each goal stays inside its own quarter of the footprint.
+    for index, mask in enumerate(needed):
+        x0, z0 = (index % 2) * 3, (index // 2) * 3
+        outside = mask.copy()
+        outside[x0 : x0 + 3, :, z0 : z0 + 3] = False
+        assert not outside.any()
+
+    with pytest.raises(ValueError):
+        FixedPoolGoalGenerator(
+            {
+                "goal_generator": "random",
+                "goal_generator_config": {},
+                "num_goals": 5,
+                "pool_seed": 0,
+                "regions": (2, 2),
+            }
+        )

@@ -261,3 +261,23 @@ def test_human_goal_ability_logits_match_probabilities():
         probs = model.human_goal_ability(goals)
         logits = model.human_goal_ability(goals, logits=True)
     assert torch.allclose(torch.sigmoid(logits), probs, atol=1e-6)
+
+
+@pytest.mark.uses_rllib
+def test_value_transform_is_bounded_and_invertible():
+    env_model = create_mbag_env_model(_make_config())
+    model = _build_model()
+    model.eval()
+    obs, _ = env_model.reset()
+    model.set_value_transform(1.1)
+    with torch.no_grad():
+        model.compute_priors_and_value([obs, obs])
+        value = model.value_function()
+        z = model.value_function_z()
+    assert torch.all(value <= 0)
+    assert torch.all((z > 0) & (z < 1))
+    # The inverse maps the value back to z.
+    assert torch.allclose(model.value_to_z(value, 1.1), z, atol=1e-5)
+    # Very negative values map close to 0, values near 0 map close to 1.
+    extremes = model.value_to_z(torch.tensor([-250.0, -0.01]), 1.1)
+    assert extremes[0] < 0.01 and extremes[1] > 0.99

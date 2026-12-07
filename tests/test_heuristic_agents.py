@@ -453,3 +453,42 @@ def test_mirror_building_agent_in_malmo():
         force_get_set_state=False,
     )
     evaluator.rollout()
+
+
+def test_lenient_lowest_block_agent_ignores_blocks_the_goal_leaves_empty():
+    from mbag.agents.heuristic_agents import LowestBlockLenientAgent
+    from mbag.environment.blocks import MinecraftBlocks
+    from mbag.environment.mbag_env import MbagEnv
+
+    config = {
+        "world_size": (6, 6, 6),
+        "num_players": 1,
+        "horizon": 100,
+        "goal_generator": "basic",
+        "goal_generator_config": {},
+        "players": [{}],
+        "abilities": {"teleportation": True, "inf_blocks": True, "flying": True},
+        "malmo": {"use_malmo": False, "use_spectator": False, "video_dir": None},
+    }
+    for agent_cls, junk_left in [
+        (LowestBlockAgent, False),
+        (LowestBlockLenientAgent, True),
+    ]:
+        env = MbagEnv(config)
+        env.reset()
+        goal = env.goal_blocks.blocks
+        # A junk block in a cell the goal leaves empty.
+        junk = tuple(np.argwhere(goal[:, 2:] == MinecraftBlocks.AIR)[0] + [0, 2, 0])
+        env.current_blocks.blocks[junk] = MinecraftBlocks.NAME2ID["dirt"]
+        agent = agent_cls({}, env.config)
+        agent.reset()
+        (obs,), _, _, _ = env.step([(0, 0, 0)])
+        for _ in range(config["horizon"] - 2):
+            (obs,), _, (done,), _ = env.step([tuple(agent.get_action(obs))])
+            if done:
+                break
+        blocks = env.current_blocks.blocks
+        needed = goal != MinecraftBlocks.AIR
+        # Both build every cell the goal needs; only the lenient one leaves the junk.
+        assert np.array_equal(blocks[needed], goal[needed])
+        assert (blocks[junk] != MinecraftBlocks.AIR) == junk_left

@@ -83,12 +83,13 @@ def get_block_counts_in_inventory(inventory: MbagInventory) -> np.ndarray:
 
     from .blocks import MinecraftBlocks
 
-    counts = np.zeros((MinecraftBlocks.NUM_BLOCKS,), dtype=int)
-    for slot in range(INVENTORY_NUM_SLOTS):
-        block_id = inventory[slot, 0]
-        counts[block_id] += inventory[slot, 1]
-
-    return counts
+    # Vectorized sum over the INVENTORY_NUM_SLOTS slots (this is called for every
+    # observation, so a Python loop here was a noticeable cost).
+    slots = inventory[:INVENTORY_NUM_SLOTS]
+    counts = np.bincount(
+        slots[:, 0], weights=slots[:, 1], minlength=MinecraftBlocks.NUM_BLOCKS
+    )
+    return counts.astype(int)
 
 
 class MbagInfoDict(TypedDict):
